@@ -1,6 +1,6 @@
 import re
 
-from openai import APIError
+from openai import APIError, AuthenticationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.access import AccessFilter
@@ -45,6 +45,11 @@ async def complete(messages: list[dict]) -> str:
     """One chat completion, with provider failures translated to our error type."""
     try:
         return await get_chat_completion(messages)
+    except AuthenticationError as exc:
+        raise ProviderError(
+            "Language model authentication failed — verify LLM_API_KEY and LLM_BASE_URL in .env",
+            details={"reason": str(exc)},
+        ) from exc
     except APIError as exc:
         raise ProviderError(
             "The language model provider failed to respond", details={"reason": str(exc)}
