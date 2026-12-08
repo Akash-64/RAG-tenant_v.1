@@ -5,7 +5,7 @@ from app.core.errors import AppError, app_error_handler
 from app.core.logging_setup import configure_logging
 from app.core.middleware import ObservabilityMiddleware
 from app.routers import (
-    agent, ask, ask_langchain, ask_structured, audit, auth, conversations, documents, lab, ops, retrieval, users,
+    agent, ask, ask_langchain, ask_structured, audit, auth, conversations, dashboard, documents, lab, ops, retrieval, users,
 )
 
 configure_logging()
@@ -16,6 +16,7 @@ app.add_middleware(ObservabilityMiddleware)
 app.add_exception_handler(AppError, app_error_handler)
 
 app.include_router(lab.router)
+app.include_router(dashboard.router)
 app.include_router(auth.router)
 app.include_router(users.router)
 app.include_router(audit.router)
