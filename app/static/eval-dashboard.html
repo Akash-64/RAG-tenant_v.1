@@ -124,6 +124,7 @@
     </nav>
   </div>
   <div class="user-bar" id="userBar" hidden>
+    <select id="orgSelect" aria-label="Active organization" style="width:auto;min-width:180px;padding:4px 8px;font-size:12.5px"></select>
     <span class="pill" id="userBadge"></span>
     <button class="sm" id="logoutBtn" type="button">Sign out</button>
   </div>
@@ -357,10 +358,14 @@ async function bootstrap() {
     return;
   }
   try {
-    const me = await api('/me');
-    $('userBadge').textContent = `${me.email} · ${me.role} · tenant #${me.tenant_id}`;
+    const [me, orgs, defaults, docs] = await Promise.all([
+      api('/me'), api('/auth/orgs'), api('/eval/defaults'), api('/documents'),
+    ]);
+    $('userBadge').textContent = `${me.email} · ${me.role}`;
+    $('orgSelect').innerHTML = orgs.map((o) =>
+      `<option value="${o.tenant_id}" ${o.is_current ? 'selected' : ''}>${esc(o.tenant_name)} (${esc(o.role)})</option>`
+    ).join('');
     $('authView').hidden = true; $('appView').hidden = false; $('userBar').hidden = false;
-    const [defaults, docs] = await Promise.all([api('/eval/defaults'), api('/documents')]);
     state.defaultPrompt = defaults.system_prompt;
     state.defaultQuestions = defaults.questions;
     if (!$('sysPrompt').value.trim()) $('sysPrompt').value = state.defaultPrompt;
@@ -525,6 +530,22 @@ $('registerForm').addEventListener('submit', async (e) => {
   } catch (err) { showBanner(err.message); }
 });
 $('logoutBtn').addEventListener('click', () => { setToken(''); bootstrap(); });
+$('orgSelect').addEventListener('change', async (e) => {
+  const tenantId = Number(e.target.value);
+  if (!tenantId) return;
+  clearBanner();
+  try {
+    const tok = await api('/auth/select-org', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tenant_id: tenantId }),
+    });
+    setToken(tok.access_token);
+    await bootstrap();
+  } catch (err) {
+    showBanner(err.message);
+    await bootstrap();
+  }
+});
 $('bannerClose').addEventListener('click', clearBanner);
 
 document.querySelectorAll('[data-preset]').forEach((btn) => btn.addEventListener('click', () => {

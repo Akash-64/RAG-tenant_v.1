@@ -66,6 +66,19 @@ class TokenResponse(BaseModel):
     role: RoleName
 
 
+class OrgMembershipRead(BaseModel):
+    tenant_id: int
+    tenant_name: str
+    tenant_slug: str
+    role: RoleName
+    is_current: bool = False
+
+
+class SelectOrgRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    tenant_id: int = Field(ge=1)
+
+
 class UserRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int

@@ -12,7 +12,7 @@ from app.core.errors import (
 from app.core.passwords import hash_password, verify_password
 from app.core.tenancy import set_tenant_context
 from app.core.tokens import create_access_token
-from app.models import Tenant, User
+from app.models import Membership, Tenant, User
 from app.services.audit_service import add_audit
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -63,6 +63,7 @@ async def register_tenant(session: AsyncSession, tenant_name: str, email: str, p
             user = User(tenant_id=tenant.id, email=email, password_hash=password_hash, role=Role.OWNER.value)
             session.add(user)
             await session.flush()
+            session.add(Membership(user_id=user.id, tenant_id=tenant.id, role=Role.OWNER.value))
             add_audit(session, tenant_id=tenant.id, actor_user_id=user.id, action="tenant.created",
                       resource_type="tenant", resource_id=tenant.id)
             add_audit(session, tenant_id=tenant.id, actor_user_id=user.id, action="user.created",
@@ -78,7 +79,7 @@ async def register_tenant(session: AsyncSession, tenant_name: str, email: str, p
     raise ConflictError("Could not allocate a unique tenant slug; please retry")
 
 
-async def authenticate(session: AsyncSession, email: str, password: str) -> tuple[User, str]:
+async def authenticate(session: AsyncSession, email: str, password: str) -> tuple[User, Membership, str]:
     global _dummy_hash
     email = email.strip().lower()
     user = (await session.execute(select(User).where(User.email == email))).scalar_one_or_none()
@@ -92,11 +93,59 @@ async def authenticate(session: AsyncSession, email: str, password: str) -> tupl
     if not ok or not user.is_active:
         raise UnauthorizedError("Invalid email or password")  # same message for wrong pw / inactive / unknown
 
-    await set_tenant_context(session, user.tenant_id)
-    add_audit(session, tenant_id=user.tenant_id, actor_user_id=user.id, action="auth.login",
+    memberships = list((await session.execute(
+        select(Membership).where(Membership.user_id == user.id).order_by(Membership.id)
+    )).scalars().all())
+    if not memberships:
+        raise UnauthorizedError("Invalid email or password")
+    membership = next((m for m in memberships if m.tenant_id == user.tenant_id), memberships[0])
+
+    await set_tenant_context(session, membership.tenant_id)
+    add_audit(session, tenant_id=membership.tenant_id, actor_user_id=user.id, action="auth.login",
               resource_type="user", resource_id=user.id)
     await session.commit()
-    return user, create_access_token(user.id, user.tenant_id, user.role)
+    return user, membership, create_access_token(user.id, membership.tenant_id, membership.role)
+
+
+async def list_user_orgs(session: AsyncSession, principal: Principal) -> list[tuple[Membership, Tenant]]:
+    """Return ONLY the signed-in user's own organization memberships."""
+    result = await session.execute(
+        select(Membership, Tenant)
+        .join(Tenant, Tenant.id == Membership.tenant_id)
+        .where(Membership.user_id == principal.user_id)
+        .order_by(Membership.id)
+    )
+    return list(result.all())
+
+
+async def select_org(
+    session: AsyncSession, principal: Principal, tenant_id: int
+) -> tuple[Tenant, Membership, str]:
+    """Verify the signed-in user holds a membership in `tenant_id` before issuing a token."""
+    row = (await session.execute(
+        select(Membership, Tenant, User)
+        .join(Tenant, Tenant.id == Membership.tenant_id)
+        .join(User, User.id == Membership.user_id)
+        .where(
+            Membership.user_id == principal.user_id,
+            Membership.tenant_id == tenant_id,
+            User.is_active.is_(True),
+        )
+    )).first()
+    if row is None:
+        raise ForbiddenError("You do not belong to this organization")
+    membership, tenant, user = row
+    await set_tenant_context(session, tenant.id)
+    add_audit(
+        session,
+        tenant_id=tenant.id,
+        actor_user_id=user.id,
+        action="auth.org_switched",
+        resource_type="tenant",
+        resource_id=tenant.id,
+    )
+    await session.commit()
+    return tenant, membership, create_access_token(user.id, tenant.id, membership.role)
 
 
 async def create_user(session: AsyncSession, principal: Principal, email: str, password: str, role: Role) -> User:
@@ -109,6 +158,7 @@ async def create_user(session: AsyncSession, principal: Principal, email: str, p
     session.add(user)
     try:
         await session.flush()
+        session.add(Membership(user_id=user.id, tenant_id=principal.tenant_id, role=role.value))
         add_audit(session, tenant_id=principal.tenant_id, actor_user_id=principal.user_id,
                   action="user.created", resource_type="user", resource_id=user.id,
                   details={"role": role.value})
@@ -122,9 +172,17 @@ async def create_user(session: AsyncSession, principal: Principal, email: str, p
 
 async def list_users(session: AsyncSession, principal: Principal) -> list[User]:
     result = await session.execute(
-        select(User).where(User.tenant_id == principal.tenant_id).order_by(User.id)
+        select(User, Membership)
+        .join(Membership, Membership.user_id == User.id)
+        .where(Membership.tenant_id == principal.tenant_id)
+        .order_by(User.id)
     )
-    return list(result.scalars().all())
+    users: list[User] = []
+    for user, membership in result.all():
+        user.tenant_id = membership.tenant_id
+        user.role = membership.role
+        users.append(user)
+    return users
 
 
 async def update_user(
@@ -133,16 +191,19 @@ async def update_user(
 ) -> User:
     # tenant_id in the WHERE: a user id from another tenant is simply "not found"
     # (404, not 403 -- don't confirm that it exists).
-    target = (await session.execute(
-        select(User).where(User.id == user_id, User.tenant_id == principal.tenant_id)
-    )).scalar_one_or_none()
-    if target is None:
+    row = (await session.execute(
+        select(User, Membership)
+        .join(Membership, Membership.user_id == User.id)
+        .where(User.id == user_id, Membership.tenant_id == principal.tenant_id)
+    )).first()
+    if row is None:
         raise NotFoundError(f"User {user_id} not found")
+    target, membership = row
     if target.id == principal.user_id:
         # No self-escalation, and no locking yourself out by deactivating yourself.
         raise ForbiddenError("You cannot change your own role or status")
 
-    target_role = Role(target.role)
+    target_role = Role(membership.role)
     changes: dict = {}
     if role is not None and role != target_role:
         if not can_assign_role(principal.role, target_role, role):
@@ -159,19 +220,31 @@ async def update_user(
     )
     if losing_owner:
         other_owners = (await session.execute(
-            select(func.count()).select_from(User).where(
-                User.tenant_id == principal.tenant_id, User.role == Role.OWNER.value,
-                User.is_active.is_(True), User.id != target.id,
+            select(func.count())
+            .select_from(Membership)
+            .join(User, User.id == Membership.user_id)
+            .where(
+                Membership.tenant_id == principal.tenant_id,
+                Membership.role == Role.OWNER.value,
+                User.is_active.is_(True),
+                User.id != target.id,
             )
         )).scalar_one()
         if other_owners == 0:
             raise ConflictError("A tenant must keep at least one active owner")
 
     if changes:
-        for key, value in changes.items():
-            setattr(target, key, value)
+        if "role" in changes:
+            membership.role = changes["role"]
+            if target.tenant_id == principal.tenant_id:
+                target.role = changes["role"]
+        if "is_active" in changes:
+            target.is_active = changes["is_active"]
         add_audit(session, tenant_id=principal.tenant_id, actor_user_id=principal.user_id,
                   action="user.updated", resource_type="user", resource_id=target.id, details=changes)
         await session.commit()
         await session.refresh(target)
+        await session.refresh(membership)
+    target.tenant_id = membership.tenant_id
+    target.role = membership.role
     return target

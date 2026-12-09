@@ -51,7 +51,12 @@ def _apply_tenant_context(session, transaction, connection) -> None:
 async def set_tenant_context(session: AsyncSession, tenant_id: int) -> None:
     """Bind this session to a tenant: for future transactions via the hook,
     and for the transaction that is ALREADY open (e.g. the one that just
-    looked the user up before we knew their tenant)."""
+    looked the user up before we knew their tenant).
+
+    Note on multi-org memberships: `memberships` is intentionally NOT behind
+    tenant-only RLS (like `users` and `tenants`) so login and `/auth/orgs` can
+    read a user's organizations across tenants; every membership query in
+    `auth_service` / `deps` must still filter explicitly by `user_id`."""
     session.info["tenant_id"] = tenant_id
     if session.bind.dialect.name == "postgresql" and session.in_transaction():
         await session.execute(
