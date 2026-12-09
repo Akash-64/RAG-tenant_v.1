@@ -84,6 +84,10 @@ async def ask(
     top_k: int = 5,
     document_id: int | None = None,
     source_type: str | None = None,
+    document_ids: list[int] | None = None,
+    system_prompt: str | None = None,
+    ivfflat_probes: int = 100,
+    max_distance: float | None = None,
 ) -> dict:
     """
     Day 31: retrieve, build a numbered+cited prompt, generate an answer,
@@ -99,7 +103,15 @@ async def ask(
     instead of hoping the model says the right thing.
     """
     results = await retrieval_service.retrieve(
-        session, query, access=access, top_k=top_k, document_id=document_id, source_type=source_type
+        session,
+        query,
+        access=access,
+        top_k=top_k,
+        document_id=document_id,
+        source_type=source_type,
+        document_ids=document_ids,
+        ivfflat_probes=ivfflat_probes,
+        max_distance=max_distance,
     )
 
     if not results:
@@ -108,11 +120,12 @@ async def ask(
             "citations": [],
             "all_citations_valid": True,
             "retrieved_count": 0,
+            "results": results,
         }
 
     context_block = _build_context_block(results)
     messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": system_prompt or SYSTEM_PROMPT},
         {"role": "user", "content": f"CONTEXT:\n{context_block}\n\nQUESTION: {query}"},
     ]
 
@@ -124,4 +137,5 @@ async def ask(
         "citations": citations,
         "all_citations_valid": all_valid,
         "retrieved_count": len(results),
+        "results": results,
     }

@@ -334,3 +334,130 @@ class ChatResponse(BaseModel):
     standalone_query: str
     all_citations_valid: bool
     retrieved_count: int
+
+
+# ---- RAG evaluation dashboard ---------------------------------------------------------------
+
+
+class EvalQuestionInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: str = Field(min_length=1, max_length=32)
+    type: str = Field(default="factoid", min_length=1, max_length=32)
+    question: str = Field(min_length=1, max_length=2000)
+    expected_answer: str | None = Field(default=None, max_length=4000)
+    gold_document: str | None = Field(default=None, max_length=255)
+    gold_passage: str | None = Field(default=None, max_length=1000)
+
+
+class EvalRunRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    run_name: str = Field(default="Experiment", min_length=1, max_length=80)
+    chunk_size: int = Field(default=150, ge=5, le=4000)
+    chunk_overlap: int = Field(default=20, ge=0)
+    top_k: int = Field(default=5, ge=1, le=25)
+    ivfflat_probes: int = Field(default=100, ge=1, le=1000)
+    max_distance: float | None = Field(default=None, gt=0.0, le=2.0)
+    run_generation: bool = False
+    system_prompt: str | None = Field(default=None, max_length=4000)
+    use_builtin_corpus: bool = True
+    document_ids: list[int] | None = Field(default=None, max_length=100)
+    questions: list[EvalQuestionInput] | None = Field(default=None, max_length=50)
+
+    @model_validator(mode="after")
+    def validate_chunk_settings(self):
+        if self.chunk_overlap >= self.chunk_size:
+            raise ValueError("chunk_overlap must be smaller than chunk_size")
+        return self
+
+
+class EvalRetrievedPassage(BaseModel):
+    rank: int
+    chunk_id: int
+    document_id: int
+    filename: str
+    page_number: int | None = None
+    distance: float
+    snippet: str
+
+
+class EvalQuestionResult(BaseModel):
+    id: str
+    type: str
+    question: str
+    expected_answer: str | None = None
+    gold_document: str | None = None
+    gold_passage: str | None = None
+    hit_ranks: list[int]
+    first_hit_rank: int | None = None
+    recall: float | None = None
+    precision: float | None = None
+    mrr: float | None = None
+    source_hit: float | None = None
+    retrieval_ms: float
+    total_ms: float
+    prompt_tokens: int
+    retrieved_count: int
+    retrieved_passages: list[EvalRetrievedPassage]
+    answer: str | None = None
+    citations: list[Citation] = []
+    all_citations_valid: bool | None = None
+    source_correct: bool | None = None
+    correct_refusal: bool | None = None
+    answer_f1: float | None = None
+    error: str | None = None
+
+
+class EvalTypeSummary(BaseModel):
+    count: int
+    recall_at_k: float | None = None
+    mrr: float | None = None
+    answer_f1: float | None = None
+    avg_total_ms: float | None = None
+
+
+class EvalSummaryMetrics(BaseModel):
+    total_questions: int
+    labeled_questions: int
+    no_answer_questions: int
+    errors: int
+    total_chunks_in_scope: int
+    recall_at_k: float | None = None
+    precision_at_k: float | None = None
+    mrr: float | None = None
+    source_hit_rate: float | None = None
+    source_correct_rate: float | None = None
+    correct_refusal_rate: float | None = None
+    citation_valid_rate: float | None = None
+    avg_answer_f1: float | None = None
+    avg_retrieval_ms: float
+    p95_retrieval_ms: float
+    avg_total_ms: float
+    p95_total_ms: float
+    avg_prompt_tokens: float
+    by_type: dict[str, EvalTypeSummary]
+
+
+class EvalRunResponse(BaseModel):
+    run_name: str
+    chunk_size: int
+    chunk_overlap: int
+    top_k: int
+    ivfflat_probes: int
+    max_distance: float | None = None
+    run_generation: bool
+    use_builtin_corpus: bool
+    scoped_document_ids: list[int]
+    system_prompt: str
+    summary: EvalSummaryMetrics
+    results: list[EvalQuestionResult]
+
+
+class EvalCorpusDocInfo(BaseModel):
+    filename: str
+    chars: int
+
+
+class EvalDefaultsResponse(BaseModel):
+    system_prompt: str
+    corpus: list[EvalCorpusDocInfo]
+    questions: list[EvalQuestionInput]
