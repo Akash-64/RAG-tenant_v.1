@@ -21,6 +21,7 @@ from openai import (
 )
 
 from app.core.config import settings
+from app.core.errors import ProviderError
 
 # SDK-level retries disabled so retry behavior lives in one place
 # (_with_retries) where it's easy to reason about and test.
@@ -55,6 +56,10 @@ async def get_chat_completion(messages: list[dict]) -> str:
     messages: [{"role": "system"|"user"|"assistant", "content": "..."}]
     Returns the assistant's reply text.
     """
+    if not settings.llm_api_key or settings.llm_api_key.startswith("sk-placeholder"):
+        raise ProviderError(
+            "LLM_API_KEY is not configured — add a valid key to your local .env file and restart the api service"
+        )
     response = await _with_retries(
         lambda: _client.chat.completions.create(model=settings.llm_model, messages=messages)
     )

@@ -125,7 +125,27 @@ This starts four services:
 | `api` | FastAPI on http://localhost:8000. Migrations run on startup. |
 | `worker` | Celery worker with the stuck-job sweeper (beat) |
 
-Interactive API docs: http://localhost:8000/docs
+Interactive API docs: http://localhost:8000/docs  
+Web dashboard: http://localhost:8000/dashboard  
+Evaluation dashboard: http://localhost:8000/eval-dashboard  
+Chunk lab: http://localhost:8000/
+
+### Web dashboard
+
+Open http://localhost:8000/dashboard after starting the stack to use the platform without `curl`:
+
+1. **Create a tenant & owner** (or sign in) — stores your JWT in `sessionStorage` and displays your email, role, and tenant ID.
+2. **Upload documents** (`.txt`, `.md`, `.pdf`) with configurable `chunk_size`, `chunk_overlap`, and `visibility` (`tenant` or `private`).
+3. **Watch live ingestion status** — polls `/documents` every 1.5 seconds while any document is `uploaded` or `processing`, shows attempt counts and failure messages, and lets you inspect chunks, toggle visibility (with optimistic locking), retry failed jobs, or soft-delete documents.
+4. **Ask questions with citations** — run single-turn `POST /ask` queries or multi-turn `POST /conversations/{id}/messages` threads, filter by document or file type, verify `all_citations_valid`, and click any citation card to highlight the exact retrieved chunk.
+
+### RAG evaluation dashboard
+
+Open http://localhost:8000/eval-dashboard to benchmark retrieval and answer quality across experiments:
+
+- Preloaded with a 3-document benchmark corpus and 12 curated questions (factoid, paraphrase, ambiguous, and unanswerable) with known answers and gold source passages (or add your own / scope to uploaded documents).
+- Compare changes to `chunk_size`, `chunk_overlap`, search settings (`top_k`, `ivfflat_probes`, `max_distance`), and the `system_prompt` side-by-side.
+- Inspect **Recall@k**, **Precision@k**, **MRR**, **Answer F1**, **Source-Correct Rate**, **Refusal Rate**, **Citation Validity**, and **avg / p95 response time (ms)** plus per-question passage hits and misses.
 
 The first document you upload takes about 20 seconds because the worker downloads the embedding model once.
 The model is cached in a Docker volume after that.
@@ -175,6 +195,7 @@ curl -s -X POST localhost:8000/conversations/1/messages -H "Authorization: Beare
 | `GET /usage` | Today's quota use and limits for your tenant | admin |
 | `GET /audit` | Your tenant's audit trail | admin |
 | `GET /metrics` · `GET /ping` | Prometheus metrics · liveness | public (metrics optionally token-protected) |
+| `GET /eval/defaults` · `POST /eval/run` | Curated eval set & side-by-side RAG evaluation runner | viewer (query) / editor (seed corpus) |
 
 ### Roles
 
@@ -257,8 +278,9 @@ app/
   jobs/            Celery app, tasks, enqueue (dispatch)
   models/          SQLAlchemy models
   repositories/    document and job queries (atomic claim, fenced publish)
-  routers/         FastAPI routes
+  routers/         FastAPI routes (including `/dashboard` and `/`)
   services/        ingestion, retrieval, generation, chat, quota, auth, audit
+  static/          `dashboard.html`, `eval-dashboard.html`, and `chunk-lab.html`
   agent/           tool-calling loop, SQL guard, tenant scope, injection defences
   langchain_port/  LangChain chain, retriever, structured output
 alembic/versions/  expand-only migrations (tenancy → RLS → async ingestion → conversations → quotas)
@@ -284,6 +306,10 @@ Stated plainly, because a portfolio project should know its own edges:
 - The quota counter is one hot row per tenant, metric and day. Shard it at much higher request rates.
 - The condense step and answer quality depend on the model you configure. They were tested with mocks and a
   live smoke run, not measured on a benchmark.
+- The legacy Chunk Lab (`GET /`) upload widget was written before Week 7 auth and async `202` ingestion (it sends
+  no JWT and expects immediate chunks); use `/dashboard` for authenticated uploads and status polling.
+- `/dashboard` polls `GET /documents` every 1.5s while jobs are in flight rather than streaming updates over SSE/WebSockets,
+  and its chunk drawer fetches up to `limit=500` chunks per document.
 
 ---
 

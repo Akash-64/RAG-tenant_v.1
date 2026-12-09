@@ -29,6 +29,8 @@ async def retrieve(
     document_id: int | None = None,
     source_type: str | None = None,
     document_ids: list[int] | None = None,
+    ivfflat_probes: int = 100,
+    max_distance: float | None = None,
 ) -> list[tuple[Chunk, str, float]]:
     """
     Day 30: top-k retrieval with metadata filters.
@@ -91,17 +93,24 @@ async def retrieve(
         # little search speed for actually finding the nearby vectors;
         # SET LOCAL scopes it to this transaction only, so it never leaks
         # onto a pooled connection reused by an unrelated request.
-        await session.execute(text("SET LOCAL ivfflat.probes = 100"))
+        probes = max(1, min(int(ivfflat_probes), 1000))
+        await session.execute(text(f"SET LOCAL ivfflat.probes = {probes}"))
         distance = Chunk.embedding.cosine_distance(query_vector)
-        stmt = base_stmt.add_columns(distance.label("distance")).order_by(distance).limit(top_k)
+        stmt = base_stmt.add_columns(distance.label("distance"))
+        if max_distance is not None:
+            stmt = stmt.where(distance <= max_distance)
+        stmt = stmt.order_by(distance).limit(top_k)
         rows = await session.execute(stmt)
         return [(chunk, filename, float(dist)) for chunk, filename, dist in rows.all()]
 
     rows = await session.execute(base_stmt)
-    scored = [
-        (chunk, filename, _cosine_distance(chunk.embedding, query_vector))
-        for chunk, filename in rows.all()
-        if chunk.embedding is not None
-    ]
+    scored = []
+    for chunk, filename in rows.all():
+        if chunk.embedding is None:
+            continue
+        dist = _cosine_distance(chunk.embedding, query_vector)
+        if max_distance is not None and dist > max_distance:
+            continue
+        scored.append((chunk, filename, dist))
     scored.sort(key=lambda row: row[2])
     return scored[:top_k]
