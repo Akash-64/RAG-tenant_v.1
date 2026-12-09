@@ -1,5 +1,6 @@
 from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.rbac import Permission, Principal, Role
@@ -8,7 +9,7 @@ from app.core.logging_setup import bind
 from app.core.errors import ForbiddenError, UnauthorizedError
 from app.core.tenancy import set_tenant_context
 from app.core.tokens import decode_access_token
-from app.models import User
+from app.models import Membership, User
 
 _bearer = HTTPBearer(auto_error=False)  # we raise our own 401 so the error shape matches the rest of the API
 
@@ -20,27 +21,39 @@ async def get_principal(
     """
     Token -> Principal, with the DATABASE as the source of truth:
       * the user must still exist and be active (deactivation is immediate);
-      * the role is read from the row, not the token (role changes are immediate);
-      * the token's tenant must match the user's tenant.
+      * the user must hold a Membership in the token's selected org (`tid`);
+      * the role is read from that Membership, not the token (role changes are immediate).
     Then the session is bound to that tenant for application filters AND
-    for Postgres row-level security (core/tenancy.py). Cost: one primary-key
-    lookup per request -- the price of revocable, non-stale authorization.
+    for Postgres row-level security (core/tenancy.py).
     """
     if credentials is None:
         raise UnauthorizedError("Authentication required")
     claims = decode_access_token(credentials.credentials)
     try:
         user_id = int(claims["sub"])
+        tenant_id = int(claims["tid"])
     except (TypeError, ValueError):
         raise UnauthorizedError("Invalid or expired token") from None
 
-    user = await session.get(User, user_id)
-    if user is None or not user.is_active or user.tenant_id != claims.get("tid"):
+    row = (await session.execute(
+        select(User, Membership)
+        .join(Membership, Membership.user_id == User.id)
+        .where(User.id == user_id, Membership.tenant_id == tenant_id)
+    )).first()
+    if row is None:
+        raise UnauthorizedError("Invalid or expired token")
+    user, membership = row
+    if not user.is_active:
         raise UnauthorizedError("Invalid or expired token")  # one message: don't reveal which check failed
 
-    await set_tenant_context(session, user.tenant_id)
-    bind(tenant_id=user.tenant_id, user_id=user.id)
-    return Principal(user_id=user.id, tenant_id=user.tenant_id, role=Role(user.role), email=user.email)
+    await set_tenant_context(session, membership.tenant_id)
+    bind(tenant_id=membership.tenant_id, user_id=user.id)
+    return Principal(
+        user_id=user.id,
+        tenant_id=membership.tenant_id,
+        role=Role(membership.role),
+        email=user.email,
+    )
 
 
 def require(permission: Permission):

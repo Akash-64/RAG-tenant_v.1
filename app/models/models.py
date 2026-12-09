@@ -54,6 +54,24 @@ class User(Base):
     )
 
 
+class Membership(Base):
+    """Links a user to an organisation (tenant) with a role in that organisation.
+    Coexists with User.tenant_id / User.role while migrating to multi-org access."""
+
+    __tablename__ = "memberships"
+    __table_args__ = (
+        UniqueConstraint("user_id", "tenant_id", name="uq_membership_user_tenant"),
+        CheckConstraint("role IN ('owner','admin','editor','viewer')", name="ck_memberships_role"),
+        Index("ix_memberships_tenant_id", "tenant_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id"))
+    role: Mapped[str] = mapped_column(String(10))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class Document(Base):
     __tablename__ = "documents"
     __table_args__ = (
